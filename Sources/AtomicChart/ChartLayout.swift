@@ -59,6 +59,8 @@ struct ChartLayout {
     private(set) var lineValues: [PlotValue] = []
     private(set) var sizeValues: [PlotValue] = []
     private(set) var hasLines = false
+    private(set) var positionKeyIndex: [PlotValue: Int] = [:]
+    private(set) var gradient: [Color] = []
     var isPie: Bool { !marks.isEmpty && marks.allSatisfy { $0.mark.kind == .sector } }
 
     init(_ content: [Mark], options: ChartOptions, size: CGSize, locale: Locale, sizes: [String: CGSize] = [:], measure: @escaping (Text) -> CGSize) {
@@ -69,6 +71,16 @@ struct ChartLayout {
         symbolValues = Self.distinct(content.compactMap { $0.symbolKey?.key })
         lineValues = Self.distinct(content.compactMap { $0.lineKey?.key })
         sizeValues = Self.distinct(content.compactMap { $0.symbolSizeKey?.key })
+        let positionKeys = Self.distinct(marks.compactMap { $0.mark.position?.key })
+        positionKeyIndex = Dictionary(uniqueKeysWithValues: positionKeys.enumerated().map { ($0.element, $0.offset) })
+        let givenGradient = options.styles.values?.compactMap { style in
+            Mirror(reflecting: style).children.first { $0.label == "color" }.flatMap { ($0.value as? Color) }
+        }
+        if let givenGradient, givenGradient.count > 1 {
+            gradient = givenGradient
+        } else {
+            gradient = [Color.accentColor.opacity(0.165), Color.accentColor]
+        }
         arrange()
     }
 
@@ -425,6 +437,8 @@ struct ChartLayout {
             isHorizontal ? CGPoint(x: plot.minX + along, y: across) : CGPoint(x: across, y: plot.minY + along)
         }
         let edges = isHorizontal ? (plot.minY, plot.maxY) : (plot.minX, plot.maxX)
+        let distinctAxisValues = Self.distinct(axis.pieces.map(\.value))
+        let distinctAxisIndex = Dictionary(uniqueKeysWithValues: distinctAxisValues.enumerated().map { ($0.element, $0.offset) })
         for resolved in axis.pieces {
             let piece = resolved.piece, room: ClosedRange<Double>?
             if case .category(let name) = resolved.value { room = scale.band(name) } else { room = nil }
@@ -464,7 +478,7 @@ struct ChartLayout {
                     let isCentered = piece.isCentered ?? (room != nil), across = isBefore ? edges.0 - axis.spacing : edges.1 + axis.spacing
                     let spacing = Double(label.horizontalSpacing ?? Self.gap)
                     var middle = position
-                    if isCentered, room == nil { middle = center(after: resolved.value, in: axis, scale) ?? position }
+                    if isCentered, room == nil { middle = center(after: resolved.value, values: distinctAxisValues, indexMap: distinctAxisIndex, scale) ?? position }
                     let start = isCentered ? middle - length.width / 2 : position + spacing
                     if case .disabled = label.collision.storage {} else {
                         // A label that would go past the plot, or over the one before, is left out.
@@ -484,7 +498,7 @@ struct ChartLayout {
                     at = CGPoint(x: isBefore ? edges.0 + axis.spacing : edges.1 - axis.spacing, y: plot.minY + position - Self.gap)
                     anchor = isBefore ? .bottomLeading : .bottomTrailing
                 } else {
-                    let middle = piece.isCentered == true && room == nil ? center(after: resolved.value, in: axis, scale) ?? position : position
+                    let middle = piece.isCentered == true && room == nil ? center(after: resolved.value, values: distinctAxisValues, indexMap: distinctAxisIndex, scale) ?? position : position
                     at = CGPoint(x: isBefore ? edges.0 - axis.spacing : edges.1 + axis.spacing, y: plot.minY + middle)
                     anchor = isBefore ? .trailing : .leading
                     if angle != 0 { (at, anchor) = (CGPoint(x: at.x + (isBefore ? -1 : 1) * length.width / 2, y: at.y), .center) }
@@ -497,9 +511,8 @@ struct ChartLayout {
     }
 
     /// Half way from a value of an axis to the next one.
-    private func center(after value: PlotValue, in axis: ResolvedAxis, _ scale: AxisScale) -> Double? {
-        let values = Self.distinct(axis.pieces.map(\.value))
-        guard let index = values.firstIndex(of: value), let here = scale.position(value) else { return nil }
+    private func center(after value: PlotValue, values: [PlotValue], indexMap: [PlotValue: Int], _ scale: AxisScale) -> Double? {
+        guard let index = indexMap[value], let here = scale.position(value) else { return nil }
         if values.indices.contains(index + 1), let next = scale.position(values[index + 1]) { return (here + next) / 2 }
         return (here + scale.end) / 2
     }
@@ -537,9 +550,8 @@ struct ChartLayout {
         guard let key = mark.position?.key else { return room }
         let own: Axis = mark.positionAxis ?? (mark.isHorizontal || (x.kind != .category && y.kind == .category) ? .vertical : .horizontal)
         guard own == axis else { return room }
-        let keys = Self.distinct(marks.compactMap { $0.mark.position?.key })
-        guard let index = keys.firstIndex(of: key) else { return room }
-        let all = mark.positionSpan.span(in: room), part = (all.upperBound - all.lowerBound) / Double(keys.count)
+        guard let index = positionKeyIndex[key] else { return room }
+        let all = mark.positionSpan.span(in: room), part = (all.upperBound - all.lowerBound) / Double(positionKeyIndex.count)
         return (all.lowerBound + part * Double(index))...(all.lowerBound + part * Double(index + 1))
     }
 
@@ -627,15 +639,6 @@ struct ChartLayout {
             return value.amount.map { AnyShapeStyle(gradientColor(options.styles.part($0, among: styleValues))) }
         }
         return options.styles(value, among: styleValues, defaults: Self.palette)
-    }
-
-    /// The colors numbers go along.
-    var gradient: [Color] {
-        let given = options.styles.values?.compactMap { style in
-            Mirror(reflecting: style).children.first { $0.label == "color" }.flatMap { ($0.value as? Color) }
-        }
-        if let given, given.count > 1 { return given }
-        return [Color.accentColor.opacity(0.165), Color.accentColor]
     }
 
     func gradientColor(_ part: Double) -> Color {
